@@ -10,11 +10,14 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class SpamDetector {
 
+    private static final long FORGET_VIOLATIONS_AFTER = 4L * 60 * 60 * 1000;
+
     private final PluginConfig config;
     private final Random random = new Random();
 
     private final Map<UUID, Long> lastMessageTime = new ConcurrentHashMap<>();
     private final Map<UUID, Integer> violationCount = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> lastViolationTime = new ConcurrentHashMap<>();
     private final Map<UUID, Long> timeoutUntil = new ConcurrentHashMap<>();
     private final Map<UUID, LinkedList<MessageEntry>> recentMessages = new ConcurrentHashMap<>();
 
@@ -23,26 +26,25 @@ public class SpamDetector {
     }
 
     public String extractMessageFromCommand(String command) {
-        String lower = command.toLowerCase();
+        int space = command.indexOf(' ');
+        if (space < 0) return null;
 
-        // Emote and reply commands: everything after the command word is the message.
-        if (lower.startsWith("/me ")) {
-            return command.substring(4);
+        // "/minecraft:me" runs the same command as "/me".
+        String name = command.substring(1, space).toLowerCase();
+        name = name.substring(name.indexOf(':') + 1);
+
+        switch (name) {
+            // Emote and reply commands: everything after the command word is the message.
+            // The Goodnight plugin broadcasts the text given to its command.
+            case "me", "r", "reply", "goodnight", "gn":
+                return command.substring(space + 1);
+            // Private message commands: the message is what follows the target word.
+            case "msg", "tell", "w", "t":
+                String[] parts = command.split(" ", 3);
+                return parts.length >= 3 ? parts[2] : null;
+            default:
+                return null;
         }
-        if (lower.startsWith("/r ")) {
-            return command.substring(3);
-        }
-        if (lower.startsWith("/reply ")) {
-            return command.substring(7);
-        }
-        // Private message commands: skip the target word, the rest is the message.
-        if (lower.startsWith("/msg ") || lower.startsWith("/tell ") || lower.startsWith("/w ") || lower.startsWith("/t ")) {
-            String[] parts = command.split(" ", 3);
-            if (parts.length >= 3) {
-                return parts[2];
-            }
-        }
-        return null;
     }
 
     /**
@@ -67,9 +69,16 @@ public class SpamDetector {
      * Returns true if the message should be cancelled.
      */
     public boolean checkSpamAndApplyViolation(Player player, UUID playerId, String messageContent, long currentTime, String source) {
-        recentMessages.computeIfAbsent(playerId, k -> new LinkedList<>());
-        LinkedList<MessageEntry> playerMessages = recentMessages.get(playerId);
+        LinkedList<MessageEntry> playerMessages = recentMessages.computeIfAbsent(playerId, k -> new LinkedList<>());
 
+        // Chat arrives off the server thread. Whispers and the cleanup run on it.
+        synchronized (playerMessages) {
+            return checkSpam(player, playerId, messageContent, currentTime, source, playerMessages);
+        }
+    }
+
+    private boolean checkSpam(Player player, UUID playerId, String messageContent, long currentTime, String source,
+                              LinkedList<MessageEntry> playerMessages) {
         long expiryTime = currentTime - (config.getSimilarityTimeWindow() * 1000L);
         playerMessages.removeIf(entry -> entry.timestamp() < expiryTime);
 
@@ -119,9 +128,10 @@ public class SpamDetector {
     public void cleanupExpiredData(long currentTime) {
         timeoutUntil.entrySet().removeIf(entry -> currentTime > entry.getValue());
 
-        long fourHoursAgo = currentTime - (4L * 60 * 60 * 1000);
+        long fourHoursAgo = currentTime - FORGET_VIOLATIONS_AFTER;
         lastMessageTime.entrySet().removeIf(entry -> entry.getValue() < fourHoursAgo);
-        violationCount.entrySet().removeIf(entry -> !lastMessageTime.containsKey(entry.getKey()));
+        lastViolationTime.entrySet().removeIf(entry -> entry.getValue() < fourHoursAgo);
+        violationCount.keySet().retainAll(lastViolationTime.keySet());
         recentMessages.entrySet().removeIf(entry -> !lastMessageTime.containsKey(entry.getKey()));
     }
 
@@ -131,33 +141,30 @@ public class SpamDetector {
     public void cleanupOldMessages(long currentTime) {
         long expiryTime = currentTime - (config.getSimilarityTimeWindow() * 1000L);
         for (LinkedList<MessageEntry> messages : recentMessages.values()) {
-            messages.removeIf(entry -> entry.timestamp() < expiryTime);
+            synchronized (messages) {
+                messages.removeIf(entry -> entry.timestamp() < expiryTime);
+            }
         }
     }
 
+    // The new message is compared with each kept one and never the kept ones with each other.
+    // That work grew with the square of the history and a whisper pays for it on the server thread.
     private boolean isSimilarSpam(String messageContent, LinkedList<MessageEntry> playerMessages) {
-        Map<String, Integer> groups = new HashMap<>();
-        groups.put(messageContent, 1);
-
+        int alike = 1;
         for (MessageEntry entry : playerMessages) {
-            String content = entry.content();
-            boolean matched = false;
-            for (String key : new ArrayList<>(groups.keySet())) {
-                if (calculateSimilarity(content, key) >= config.getSimilarityThreshold()) {
-                    groups.merge(key, 1, Integer::sum);
-                    matched = true;
-                    break;
-                }
-            }
-            if (!matched) {
-                groups.put(content, 1);
+            if (calculateSimilarity(messageContent, entry.content()) >= config.getSimilarityThreshold()) {
+                alike++;
             }
         }
-
-        return groups.values().stream().anyMatch(count -> count >= config.getRepetitionThreshold());
+        return alike >= config.getRepetitionThreshold();
     }
 
     private void applyViolation(Player player, UUID playerId, long currentTime, String reason) {
+        // A slip from hours ago does not make this one a repeat offence.
+        Long last = lastViolationTime.put(playerId, currentTime);
+        if (last != null && currentTime - last > FORGET_VIOLATIONS_AFTER) {
+            violationCount.remove(playerId);
+        }
         int violations = violationCount.merge(playerId, 1, Integer::sum);
         int capped = Math.min(violations, 8);
         int duration = config.getTimeoutDurations().get(capped);
@@ -181,15 +188,19 @@ public class SpamDetector {
     }
 
     private int levenshteinDistance(String a, String b) {
-        int[][] dp = new int[a.length() + 1][b.length() + 1];
-        for (int i = 0; i <= a.length(); i++) dp[i][0] = i;
-        for (int j = 0; j <= b.length(); j++) dp[0][j] = j;
+        int[] previous = new int[b.length() + 1];
+        int[] current = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) previous[j] = j;
         for (int i = 1; i <= a.length(); i++) {
+            current[0] = i;
             for (int j = 1; j <= b.length(); j++) {
                 int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
-                dp[i][j] = Math.min(Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1), dp[i - 1][j - 1] + cost);
+                current[j] = Math.min(Math.min(previous[j] + 1, current[j - 1] + 1), previous[j - 1] + cost);
             }
+            int[] swap = previous;
+            previous = current;
+            current = swap;
         }
-        return dp[a.length()][b.length()];
+        return previous[b.length()];
     }
 }

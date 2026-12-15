@@ -27,7 +27,7 @@ similarity:
   # 0.85 means 85% similar content will trigger spam detection
   threshold: 0.85
   # Number of recent messages to check for similarity
-  recent-messages-to-check: 15
+  recent-messages-to-check: 64
   # Only check messages within this time window (in seconds)
   time-window: 80
   # Number of similar messages required before triggering spam detection
@@ -74,7 +74,7 @@ timeouts:
 - `similarity.repetition-threshold`: Number of similar messages required before triggering spam detection.
 
 #### Timeout System
-Timeout durations escalate with repeated violations. By default this ranges from 10 seconds to 30 minutes.
+Timeout durations escalate with repeated violations. By default this ranges from 10 seconds to 30 minutes. A player who goes four hours without a violation starts again at the first step.
 
 ## Commands
 `/stopspam reload`: Reloads the plugin configuration (requires stopspam.admin permission)
