@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class SpamDetector {
 
     private static final long FORGET_VIOLATIONS_AFTER = 4L * 60 * 60 * 1000;
+    private static final long MINUTE = 60_000L;
 
     private final PluginConfig config;
     private final Random random = new Random();
@@ -79,17 +80,16 @@ public class SpamDetector {
 
     private boolean checkSpam(Player player, UUID playerId, String messageContent, long currentTime, String source,
                               LinkedList<MessageEntry> playerMessages) {
-        long expiryTime = currentTime - (config.getSimilarityTimeWindow() * 1000L);
+        long expiryTime = currentTime - longestWindow();
         playerMessages.removeIf(entry -> entry.timestamp() < expiryTime);
+        String letters = lettersOf(messageContent);
 
         if (config.isRateLimitEnabled()) {
-            long rateLimitExpiry = currentTime - (config.getRateLimitTimeWindow() * 1000L);
-            int messagesInWindow = 1;
-            for (MessageEntry entry : playerMessages) {
-                if (entry.timestamp() > rateLimitExpiry) messagesInWindow++;
-            }
+            int burst = 1 + sentWithin(playerMessages, currentTime, config.getRateLimitTimeWindow() * 1000L);
+            int steady = 1 + sentWithin(playerMessages, currentTime, MINUTE);
+            int perMinute = config.getMaxMessagesPerMinute();
 
-            if (messagesInWindow > config.getRateLimitMaxMessages()) {
+            if (burst > config.getRateLimitMaxMessages() || perMinute > 0 && steady > perMinute) {
                 sendRandomWarning(player);
                 applyViolation(player, playerId, currentTime, "sending " + source + " too quickly");
                 return true;
@@ -97,7 +97,7 @@ public class SpamDetector {
         }
 
         if (config.isSimilarityEnabled() && !playerMessages.isEmpty()) {
-            if (isSimilarSpam(messageContent, playerMessages)) {
+            if (isSimilarSpam(letters, playerMessages, currentTime)) {
                 sendRandomWarning(player);
                 applyViolation(player, playerId, currentTime, "repetitive " + source);
                 return true;
@@ -114,7 +114,7 @@ public class SpamDetector {
         }
 
         lastMessageTime.put(playerId, currentTime);
-        playerMessages.addFirst(new MessageEntry(messageContent, currentTime));
+        playerMessages.addFirst(new MessageEntry(letters, currentTime));
         while (playerMessages.size() > config.getRecentMessagesToCheck()) {
             playerMessages.removeLast();
         }
@@ -139,7 +139,7 @@ public class SpamDetector {
      * Removes individual messages that have aged out of the similarity window (call every minute).
      */
     public void cleanupOldMessages(long currentTime) {
-        long expiryTime = currentTime - (config.getSimilarityTimeWindow() * 1000L);
+        long expiryTime = currentTime - longestWindow();
         for (LinkedList<MessageEntry> messages : recentMessages.values()) {
             synchronized (messages) {
                 messages.removeIf(entry -> entry.timestamp() < expiryTime);
@@ -147,12 +147,35 @@ public class SpamDetector {
         }
     }
 
+    private long longestWindow() {
+        return Math.max(MINUTE, 1000L * Math.max(config.getSimilarityTimeWindow(), config.getRateLimitTimeWindow()));
+    }
+
+    private static int sentWithin(LinkedList<MessageEntry> playerMessages, long currentTime, long window) {
+        int sent = 0;
+        for (MessageEntry entry : playerMessages) {
+            if (entry.timestamp() > currentTime - window) sent++;
+        }
+        return sent;
+    }
+
+    // A spam client varies the capitals and doubles letters and adds numbers to slip past a comparison.
+    // A message with no letters is compared as it is.
+    private static String lettersOf(String message) {
+        String letters = message.toLowerCase(Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{M}]", "")
+                .replaceAll("(.)\\1+", "$1");
+        return letters.isEmpty() ? message : letters;
+    }
+
     // The new message is compared with each kept one and never the kept ones with each other.
     // That work grew with the square of the history and a whisper pays for it on the server thread.
-    private boolean isSimilarSpam(String messageContent, LinkedList<MessageEntry> playerMessages) {
+    private boolean isSimilarSpam(String messageContent, LinkedList<MessageEntry> playerMessages, long currentTime) {
+        long windowStart = currentTime - config.getSimilarityTimeWindow() * 1000L;
         int alike = 1;
         for (MessageEntry entry : playerMessages) {
-            if (calculateSimilarity(messageContent, entry.content()) >= config.getSimilarityThreshold()) {
+            if (entry.timestamp() >= windowStart
+                    && calculateSimilarity(messageContent, entry.content()) >= config.getSimilarityThreshold()) {
                 alike++;
             }
         }

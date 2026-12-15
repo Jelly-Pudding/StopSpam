@@ -10,6 +10,8 @@ rate-limit:
   max-messages: 9
   # Time window in seconds
   time-window: 5
+  # Catches a slower flood that never stops. 0 turns it off.
+  max-messages-per-minute: 30
 
 # Message similarity detection
 similarity:

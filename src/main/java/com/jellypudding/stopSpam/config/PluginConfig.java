@@ -16,6 +16,7 @@ public class PluginConfig {
     private boolean rateLimitEnabled;
     private int rateLimitMaxMessages;
     private int rateLimitTimeWindow;
+    private int maxMessagesPerMinute;
 
     private boolean similarityEnabled;
     private double similarityThreshold;
@@ -39,6 +40,7 @@ public class PluginConfig {
         rateLimitEnabled = config.getBoolean("rate-limit.enabled", true);
         rateLimitMaxMessages = config.getInt("rate-limit.max-messages", 9);
         rateLimitTimeWindow = config.getInt("rate-limit.time-window", 5);
+        maxMessagesPerMinute = config.getInt("rate-limit.max-messages-per-minute", 30);
 
         similarityEnabled = config.getBoolean("similarity.enabled", true);
         similarityThreshold = config.getDouble("similarity.threshold", 0.85);
@@ -63,6 +65,7 @@ public class PluginConfig {
     public boolean isRateLimitEnabled() { return rateLimitEnabled; }
     public int getRateLimitMaxMessages() { return rateLimitMaxMessages; }
     public int getRateLimitTimeWindow() { return rateLimitTimeWindow; }
+    public int getMaxMessagesPerMinute() { return maxMessagesPerMinute; }
 
     public boolean isSimilarityEnabled() { return similarityEnabled; }
     public double getSimilarityThreshold() { return similarityThreshold; }

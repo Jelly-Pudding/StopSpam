@@ -19,6 +19,8 @@ rate-limit:
   max-messages: 9
   # Time window in seconds
   time-window: 5
+  # Catches a slower flood that never stops. 0 turns it off.
+  max-messages-per-minute: 30
 
 # Message similarity detection
 similarity:
@@ -65,8 +67,10 @@ timeouts:
 - `rate-limit.enabled`: Enable/disable rate limiting.
 - `rate-limit.max-messages`: Maximum number of messages allowed within the time window.
 - `rate-limit.time-window`: Time window in seconds to count messages.
+- `rate-limit.max-messages-per-minute`: Maximum number of messages allowed within any minute. 0 turns it off.
 
 #### Similarity Detection
+Capitals and doubled letters and numbers and punctuation are ignored when messages are compared.
 - `similarity.enabled`: Enable/disable message similarity detection.
 - `similarity.threshold`: How similar messages need to be to trigger spam detection (0.0-1.0). Higher values are more lenient.
 - `similarity.recent-messages-to-check`: Number of recent messages to compare against.
