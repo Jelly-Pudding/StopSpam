@@ -49,7 +49,7 @@ public class SpamDetector {
     }
 
     /**
-     * Returns true if the player is currently timed out, sending them the remaining-time message.
+     * Returns true if the player is currently timed out and sends them the remaining-time message.
      */
     public boolean checkTimeout(Player player, UUID playerId, long currentTime) {
         Long timeoutEnd = timeoutUntil.get(playerId);
